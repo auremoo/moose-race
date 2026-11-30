@@ -15,6 +15,14 @@ const SHELL = [
   './icons/apple-touch-icon.png',
 ];
 
+/**
+ * Recherche en cache sans tenir compte de l'en-tête Vary. Certains serveurs répondent « Vary: Origin »
+ * (vite preview) ou « Vary: Accept-Encoding » : un fichier préchargé par le service worker n'était alors
+ * pas retrouvé pour la requête de la page, et le jeu ne démarrait pas hors ligne. Les fichiers du jeu
+ * sont versionnés et identiques quelle que soit l'origine : l'ignorer est sans risque.
+ */
+const MATCH = { ignoreVary: true };
+
 /** Délai au-delà duquel une navigation est servie depuis le cache. */
 const NAVIGATION_TIMEOUT_MS = 3000;
 
@@ -39,7 +47,7 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate') {
     // Réseau d'abord, mais sans attendre indéfiniment : si le réseau n'a pas répondu en 3 s
     // (hors ligne, ou connexion qui ne répond pas), la page en cache est servie.
-    const cached = () => caches.match(req).then((r) => r || caches.match('./index.html'));
+    const cached = () => caches.match(req, MATCH).then((r) => r || caches.match('./index.html', MATCH));
     const network = fetch(req).then((res) => {
       const copy = res.clone();
       caches.open(CACHE).then((c) => c.put(req, copy));
@@ -55,7 +63,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   event.respondWith(
-    caches.match(req).then(
+    caches.match(req, MATCH).then(
       (hit) =>
         hit ||
         fetch(req).then((res) => {

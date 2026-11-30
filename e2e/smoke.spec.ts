@@ -189,6 +189,7 @@ test('hors ligne dès la fin de la première visite', async ({ page, context }) 
     const state = await page.evaluate(async () => ({
       controlled: !!navigator.serviceWorker.controller,
       caches: await caches.keys(),
+      cached: await caches.keys().then(async (k) => (k[0] ? (await (await caches.open(k[0])).keys()).map((r) => r.url) : [])),
       scripts: [...document.scripts].map((s) => s.src),
     }));
     throw new Error(`Le jeu n'a pas démarré hors ligne.\n${JSON.stringify({ state, failed, errors }, null, 2)}`);
