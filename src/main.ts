@@ -11,7 +11,7 @@ import './ui/styles.css';
 import { accessoryById, balance, courses, trackById, tracks, type CourseDef, type DifficultyId } from './data';
 import { InputManager } from './input/input';
 import { coinsFor, FIRST_WIN_BONUS, firstWinKey, isPodium } from './meta/economy';
-import { exportSave, importSave, loadSave, writeSave } from './meta/settings';
+import { loadSave, writeSave } from './meta/settings';
 import { trackSignature } from './sim/track';
 import { ghostPose, GhostRecorder, loadGhost, saveGhost } from './meta/ghost';
 import { DAILY_BONUS, dailyFor, dailyRewardOpen, type DailyChallenge } from './meta/daily';
@@ -21,7 +21,7 @@ import { accessoryOf } from './meta/accessories';
 import { recordRace, type RaceRewards } from './meta/rewards';
 import { recordPodium } from './meta/progress';
 import { pruneStaleRecords } from './meta/records';
-import { createRace, estimatedFinishTime, raceTime, standings, stepRace, surfaceUnder, type Race } from './sim/race';
+import { createRace, estimatedFinishTime, raceTime, standings, stepRace, type Race } from './sim/race';
 import { buildEntrants } from './sim/roster';
 import { GameView, type Pose } from './render/view';
 import { Hud } from './ui/hud';
@@ -30,6 +30,10 @@ import { Menus } from './ui/menus';
 import { Tutorial } from './ui/tutorial';
 import { SoundEngine } from './audio/sound';
 import { preloadModels } from './render/models';
+import { registerServiceWorker } from './app/pwa';
+import { createRaceSounds } from './app/raceSounds';
+import { ReplayBuffer } from './app/replayBuffer';
+import { bindSettingsPanel } from './app/settingsPanel';
 
 const save = loadSave();
 // Records enregistrés sur un ancien tracé (circuit régénéré) : écartés, avec un message plus bas.
@@ -43,10 +47,6 @@ const staleRecords = pruneStaleRecords(
 );
 if (staleRecords.length) writeSave(save);
 const sound = new SoundEngine();
-sound.sfxOn = save.soundOn;
-sound.musicOn = save.musicOn;
-sound.hapticsOn = save.hapticsOn;
-document.documentElement.classList.toggle('reduce-motion', save.reduceMotion);
 // iOS n'autorise le son qu'après un geste de l'utilisateur.
 const unlockAudio = () => sound.unlock();
 window.addEventListener('pointerdown', unlockAudio);
@@ -94,33 +94,8 @@ function newRace(): Race {
 
 let race: Race = newRace();
 const ghostRec = new GhostRecorder();
-/** Dernières images de la course (2,5 s) pour le ralenti de l'arrivée : x, y, cap, vitesse, galop par orignal. */
-const REPLAY_FRAMES = 150;
-/** Tampon circulaire préalloué à chaque course : aucune allocation pendant la course. */
-const replay = {
-  pool: [] as Float32Array[],
-  head: 0,
-  count: 0,
-  reset(racers: number): void {
-    this.pool = Array.from({ length: REPLAY_FRAMES }, () => new Float32Array(racers * 5));
-    this.head = 0;
-    this.count = 0;
-  },
-  /** Prochaine image à remplir (écrase la plus ancienne une fois plein). */
-  next(): Float32Array {
-    const fr = this.pool[this.head];
-    this.head = (this.head + 1) % REPLAY_FRAMES;
-    this.count = Math.min(REPLAY_FRAMES, this.count + 1);
-    return fr;
-  },
-  /** Images dans l'ordre chronologique ; le tampon est ensuite rendu au ralenti (une nouvelle course en alloue un autre). */
-  frames(): Float32Array[] {
-    const start = (this.head - this.count + REPLAY_FRAMES) % REPLAY_FRAMES;
-    const out = Array.from({ length: this.count }, (_, i) => this.pool[(start + i) % REPLAY_FRAMES]);
-    this.count = 0;
-    return out;
-  },
-};
+/** Dernières images de la course (2,5 s), pour le ralenti de l'arrivée. */
+const replay = new ReplayBuffer();
 replay.reset(race.racers.length);
 /** Affiche le fantôme du record de ce circuit, s'il existe et si le réglage est actif. */
 function applyGhost(): void {
@@ -135,7 +110,19 @@ view.setDebug(debug);
 let paused = true;
 let onHome = true;
 let resultsShown = false;
-const prev: Pose[] = race.racers.map((r) => ({ x: r.moose.x, y: r.moose.y, heading: r.moose.heading }));
+/** Poses du pas de simulation précédent, pour l'interpolation du rendu. */
+const prev: Pose[] = [];
+function syncPrev(): void {
+  prev.length = race.racers.length;
+  for (let i = 0; i < prev.length; i++) {
+    const m = race.racers[i].moose;
+    const p = (prev[i] ??= { x: 0, y: 0, heading: 0 });
+    p.x = m.x;
+    p.y = m.y;
+    p.heading = m.heading;
+  }
+}
+syncPrev();
 
 const hud = new Hud(
   zone,
@@ -176,6 +163,7 @@ const hud = new Hud(
       save.lang = l;
       writeSave(save);
       menus.applyTexts();
+      settings.applyTexts();
     },
   },
   save.sensitivity,
@@ -224,8 +212,7 @@ const menus = new Menus(save, {
   onCollectionChange: () => {
     // Nouvel orignal actif ou nouveau niveau : la vitrine et la prochaine course en tiennent compte.
     race = newRace();
-    prev.length = 0;
-    race.racers.forEach((r) => prev.push({ x: r.moose.x, y: r.moose.y, heading: r.moose.heading }));
+    syncPrev();
     view.setRace(race, false);
   },
   onScreen: (screen) => {
@@ -268,119 +255,8 @@ document.getElementById('btn-improve')?.addEventListener('click', () => {
   menus.collection.openDetail(save.activeMoose, 'enclos');
 });
 
-// Réglages du son, des vibrations et des animations.
-const bindCheck = (id: string, get: () => boolean, set: (v: boolean) => void) => {
-  const el = document.getElementById(id) as HTMLInputElement;
-  el.checked = get();
-  el.addEventListener('change', () => {
-    set(el.checked);
-    writeSave(save);
-    refreshSoundButton();
-  });
-};
-bindCheck(
-  'chk-sound',
-  () => save.soundOn,
-  (v) => {
-    save.soundOn = sound.sfxOn = v;
-    sound.applyToggles();
-  },
-);
-bindCheck(
-  'chk-music',
-  () => save.musicOn,
-  (v) => {
-    save.musicOn = sound.musicOn = v;
-    sound.applyToggles();
-  },
-);
-bindCheck(
-  'chk-haptics',
-  () => save.hapticsOn,
-  (v) => {
-    save.hapticsOn = sound.hapticsOn = v;
-  },
-);
-// Vibrations : réglage masqué si le navigateur n'a pas l'API (cas de tous les navigateurs sur iPhone).
-if (!('vibrate' in navigator)) document.getElementById('chk-haptics')?.closest('label')?.setAttribute('hidden', '');
-bindCheck(
-  'chk-ghost',
-  () => save.ghostOn,
-  (v) => {
-    save.ghostOn = v;
-    applyGhost();
-  },
-);
-bindCheck(
-  'chk-contrast',
-  () => save.highContrast,
-  (v) => {
-    save.highContrast = v;
-    document.documentElement.classList.toggle('high-contrast', v);
-  },
-);
-// Taille du texte : l'interface (HUD, menus) est agrandie, la scène 3D ne change pas.
-function applyScale(): void {
-  document.documentElement.style.setProperty('--ui-scale', String(save.uiScale));
-  document.documentElement.style.setProperty('--hud-scale', String(Math.min(save.uiScale, 1.12)));
-  document.querySelectorAll<HTMLElement>('[data-scale]').forEach((b) => b.classList.toggle('on', Number(b.dataset.scale) === save.uiScale));
-}
-document.querySelectorAll<HTMLButtonElement>('[data-scale]').forEach((b) =>
-  b.addEventListener('click', () => {
-    save.uiScale = Number(b.dataset.scale);
-    writeSave(save);
-    applyScale();
-  }),
-);
-applyScale();
-document.documentElement.classList.toggle('high-contrast', save.highContrast);
-bindCheck(
-  'chk-motion',
-  () => save.reduceMotion,
-  (v) => {
-    save.reduceMotion = v;
-    document.documentElement.classList.toggle('reduce-motion', v);
-  },
-);
-const soundBtn = document.getElementById('btn-sound-toggle') as HTMLButtonElement;
-function refreshSoundButton(): void {
-  soundBtn.textContent = save.soundOn || save.musicOn ? t('soundOn') : t('soundOff');
-}
-refreshSoundButton();
-soundBtn.addEventListener('click', () => {
-  const on = !(save.soundOn || save.musicOn);
-  save.soundOn = save.musicOn = sound.sfxOn = sound.musicOn = on;
-  sound.applyToggles();
-  (document.getElementById('chk-sound') as HTMLInputElement).checked = on;
-  (document.getElementById('chk-music') as HTMLInputElement).checked = on;
-  writeSave(save);
-  refreshSoundButton();
-});
-
-// Export et import de la sauvegarde (le navigateur peut effacer le stockage local).
-document.getElementById('btn-export')?.addEventListener('click', () => {
-  const blob = new Blob([exportSave(save)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `panache-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-});
-const fileInput = document.getElementById('file-import') as HTMLInputElement;
-document.getElementById('btn-import')?.addEventListener('click', () => fileInput.click());
-fileInput.addEventListener('change', async () => {
-  const f = fileInput.files?.[0];
-  if (!f) return;
-  const loaded = importSave(await f.text());
-  if (!loaded) {
-    menus.toast(t('importFailed'));
-    return;
-  }
-  Object.assign(save, loaded);
-  writeSave(save);
-  menus.toast(t('imported'));
-  setTimeout(() => location.reload(), 600);
-});
+// Réglages : son, vibrations, accessibilité, fantôme, export et import de la sauvegarde.
+const settings = bindSettingsPanel({ save, sound, onGhost: applyGhost, toast: (m) => menus.toast(m) });
 
 function setPaused(p: boolean): void {
   if (resultsShown || onHome) return;
@@ -394,8 +270,7 @@ function restart(trackChanged = false): void {
   save.raceCount++;
   writeSave(save);
   race = newRace();
-  prev.length = 0;
-  race.racers.forEach((r) => prev.push({ x: r.moose.x, y: r.moose.y, heading: r.moose.heading }));
+  syncPrev();
   view.setRace(race, trackChanged);
   view.setIdealLine(lineVisible());
   ghostRec.reset();
@@ -564,28 +439,13 @@ function frame(now: number): void {
       }
       const assist = balance.difficulties[difficulty].assist;
       if (assist > 0 && race.phase === 'running') cmd = assistCommand(race, cmd, assist);
-      race.racers.forEach((r, i) => {
-        prev[i] ??= { x: 0, y: 0, heading: 0 };
-        prev[i].x = r.moose.x;
-        prev[i].y = r.moose.y;
-        prev[i].heading = r.moose.heading;
-      });
+      syncPrev();
       const wasFinished = race.phase === 'finished';
       stepRace(race, [cmd]);
       if (race.phase === 'running') {
         const me = race.racers[0].moose;
         ghostRec.sample(raceTime(race), me.x, me.y, me.heading);
-        if (!race.racers[0].finished) {
-          const fr = replay.next();
-          race.racers.forEach((rc, k) => {
-            const o = k * 5;
-            fr[o] = rc.moose.x;
-            fr[o + 1] = rc.moose.y;
-            fr[o + 2] = rc.moose.heading;
-            fr[o + 3] = rc.moose.speed;
-            fr[o + 4] = rc.moose.galloping ? 1 : 0;
-          });
-        }
+        if (!race.racers[0].finished) replay.record(race);
       }
       if (!wasFinished && race.phase === 'finished') onFinish();
       acc -= dt;
@@ -622,86 +482,19 @@ function frame(now: number): void {
     ].join('\n');
   }
   hud.update(race, input.visual, save.bestLaps[trackDef.id], dbg);
-  soundEvents();
+  raceSounds(race, { onHome, paused, stride: view.playerStride() });
 }
 
-// ---------- Événements sonores, déduits de l'état de la course ----------
-let lastStride = 0;
-let lastCount = -1;
-let lastCorde = -1;
-let lastContact = -1;
-let lastItem = -1;
-let lastBoosting = false;
-let lastStun = 0;
-function soundEvents(): void {
-  sound.setMusic(onHome ? 'menu' : (race.biome ?? 'test'));
-  const me = race.racers[0];
-  const m = me.moose;
-  if (onHome || paused) {
-    sound.skid(false);
-    sound.rain(false);
-    return;
-  }
-  sound.rain(race.weather === 'pluie');
-  // Compte à rebours : un bip par seconde, un bip aigu au départ.
-  const remain = Math.ceil(Math.max(0, race.countdownTicks - race.tick) * race.dt);
-  if (remain !== lastCount) {
-    if (remain > 0) sound.beep(false);
-    else if (lastCount > 0) sound.beep(true);
-    lastCount = remain;
-  }
-  // Sabots : deux appuis par foulée, calés sur l'animation.
-  const stride = view.playerStride();
-  if (m.speed > 1 && Math.floor(stride / Math.PI) !== Math.floor(lastStride / Math.PI)) {
-    const surface = surfaceUnder(race, me);
-    sound.hoof(surface, m.speed / 30);
-  }
-  lastStride = stride;
-  // Dérapage sous la pluie : même bruit de frottement qu'avant la glissade volontaire.
-  sound.skid(m.skidding);
-  if (me.lastCordeTick !== lastCorde) {
-    if (me.lastCordeTick >= 0) sound.corde();
-    lastCorde = me.lastCordeTick;
-  }
-  const boosting = m.boostTime > 0 || m.tailTime > 0;
-  if (boosting && !lastBoosting) sound.boost();
-  lastBoosting = boosting;
-  if (me.lastItemTick !== lastItem) {
-    if (me.item) sound.pickup();
-    lastItem = me.lastItemTick;
-  }
-  if (m.stunTime > lastStun + 0.5 && race.hazards) sound.growl();
-  else if (me.lastContactTick !== lastContact && me.lastContactTick === race.tick) sound.thud();
-  lastContact = me.lastContactTick;
-  lastStun = m.stunTime;
-}
+const raceSounds = createRaceSounds(sound);
 
-// Application installable (PWA) : service worker en production seulement.
-// Le cache est lié au build : une nouvelle version publiée remplace l'ancienne.
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
-    // Première visite : pas de bandeau, il n'y a pas d'ancienne version à remplacer.
-    const hadController = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker
-      .register(`./sw.js?v=${__BUILD_ID__}`)
-      .then((reg) => {
-        reg.addEventListener('updatefound', () => {
-          const w = reg.installing;
-          w?.addEventListener('statechange', () => {
-            if (w.state === 'activated' && hadController) showUpdateBanner();
-          });
-        });
-      })
-      .catch(() => undefined);
-  });
-}
-function showUpdateBanner(): void {
+// Nouvelle version publiée : bandeau qui recharge la page au toucher.
+registerServiceWorker(() => {
   const b = document.getElementById('update-banner');
   if (!b) return;
   b.textContent = t('updateReady');
   b.hidden = false;
   b.addEventListener('click', () => location.reload(), { once: true });
-}
+});
 
 // Modèles GLB éventuels : chargés une fois, puis appliqués dès la course suivante.
 void preloadModels().then(() => view.setRace(race, false));

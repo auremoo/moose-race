@@ -9,6 +9,7 @@ import {
   mooseCatalog,
   mooseRating,
   balance,
+  trackById,
   type CourseDef,
   type DifficultyId,
   type FeatureId,
@@ -21,6 +22,7 @@ import { isCourseUnlocked, unlockRequirement } from '../meta/progress';
 import { CollectionScreens } from './collectionScreens';
 import { ChestUI } from './chests';
 import { getLang, t, type TextKey } from './i18n';
+import { trackThumbSvg } from './trackThumb';
 
 export type MenuScreen = 'home' | 'map' | 'prep' | 'enclos' | 'comptoir';
 
@@ -238,7 +240,8 @@ export class Menus {
         : `<span class="course-lock"><svg viewBox="0 0 24 24" width="20" height="20"><use href="#i-lock"/></svg>${need ? t('podiumNeeded') : soonText(c.milestone, 'soonBadge')}</span>`;
       const province = c.province ? `${tk(`prov_${c.province}`)} · ` : '';
       const laps = c.laps === 1 ? t('lap1') : t('lapsN').replace('{n}', String(c.laps));
-      card.innerHTML = `
+      const def = trackById(c.trackId ?? '');
+      card.innerHTML = `${def ? trackThumbSvg(def) : '<span class="course-thumb"></span>'}
         <span class="course-info">
           <strong></strong>
           <span class="stars" aria-label="${c.stars}/5">${'★'.repeat(c.stars)}<span class="stars-off">${'★'.repeat(5 - c.stars)}</span></span>
@@ -251,6 +254,7 @@ export class Menus {
           this.show('prep');
         });
       else if (need) card.addEventListener('click', () => this.toast(t('unlockHint').replace('{name}', need.name)));
+      card.style.setProperty('--i', String(list.childElementCount));
       list.appendChild(card);
     }
   }

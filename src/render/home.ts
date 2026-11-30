@@ -5,7 +5,8 @@
  */
 import * as THREE from 'three';
 import { createRng } from '../sim/rng';
-import { paletteFor, skyDome } from './biomes';
+import { paletteFor, skyDecor, skyDome, sunDirection } from './biomes';
+import { disposeObject } from './dispose';
 import { createMooseView, STILL_MOOSE, type MooseLook, type MooseView } from './moose';
 
 export interface HomeScene {
@@ -28,9 +29,12 @@ export function createHomeScene(): HomeScene {
   scene.add(skyDome(pal));
   scene.add(new THREE.HemisphereLight(pal.hemiSky, pal.hemiGround, 1.7));
   const sun = new THREE.DirectionalLight(pal.sun, pal.sunIntensity);
-  sun.position.set(-30, 50, 20);
+  sun.position.copy(sunDirection(false)).multiplyScalar(60);
   scene.add(sun);
   const rng = createRng(2024);
+  const sky = skyDecor(pal, createRng(7), { weather: 'clair', dusk: false, hills: 'none' });
+  scene.add(sky);
+  const clouds = sky.getObjectByName('clouds');
 
   const lambert = (color: number, flat = false) => new THREE.MeshLambertMaterial({ color, flatShading: flat });
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, ry = 0) => {
@@ -51,19 +55,22 @@ export function createHomeScene(): HomeScene {
   const wood = lambert(0x8a5a36);
   const posts = 28;
   const gap = 4;
+  const postGeo = new THREE.CylinderGeometry(0.12, 0.14, 1.6, 6);
+  const railGeo = new THREE.CylinderGeometry(0.07, 0.07, 1, 5);
   for (let i = 0; i < posts; i++) {
     if (i < gap || i >= posts - gap) continue;
     const a = Math.PI / 2 + (i / posts) * Math.PI * 2;
     const x = Math.cos(a) * FENCE_R;
     const z = Math.sin(a) * FENCE_R;
-    add(new THREE.CylinderGeometry(0.12, 0.14, 1.6, 6), wood, x, 0.8, z);
+    add(postGeo, wood, x, 0.8, z);
     if (i + 1 < posts - gap) {
       const a2 = Math.PI / 2 + ((i + 1) / posts) * Math.PI * 2;
       const x2 = Math.cos(a2) * FENCE_R;
       const z2 = Math.sin(a2) * FENCE_R;
       const len = Math.hypot(x2 - x, z2 - z);
       for (const h of [0.75, 1.35]) {
-        const rail = add(new THREE.CylinderGeometry(0.07, 0.07, len, 5), wood, (x + x2) / 2, h, (z + z2) / 2);
+        const rail = add(railGeo, wood, (x + x2) / 2, h, (z + z2) / 2);
+        rail.scale.y = len;
         rail.rotation.z = Math.PI / 2;
         rail.rotation.y = -Math.atan2(z2 - z, x2 - x);
       }
@@ -110,6 +117,18 @@ export function createHomeScene(): HomeScene {
   const trunkMat = lambert(0x6b4426);
   const greens = [0x2e8b57, 0x1f6b40, 0x2b7a4b];
   const maples = [0xd8461b, 0xe8742a, 0xc22f1f, 0xf0a030];
+  // Instanciés : quatre appels de dessin pour toute la forêt au lieu de deux par arbre.
+  const leafMat = lambert(0xffffff, true);
+  const trunks = new THREE.InstancedMesh(trunk, trunkMat, 90);
+  const pines = new THREE.InstancedMesh(pine, leafMat, 90);
+  const rounds = new THREE.InstancedMesh(round, leafMat, 90);
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const tint = new THREE.Color();
+  let nTrees = 0;
+  let nPines = 0;
+  let nRounds = 0;
   for (let i = 0; i < 90; i++) {
     const a = rng.range(0, Math.PI * 2);
     // Moins d'arbres devant la caméra pour garder l'orignal dégagé.
@@ -120,12 +139,21 @@ export function createHomeScene(): HomeScene {
     if (Math.hypot(x + 4, z + 17) < 7) continue;
     const s = rng.range(0.8, 1.4);
     const maple = rng.next() < 0.35;
-    const t = add(trunk, trunkMat, x, 0, z);
-    t.scale.setScalar(s);
     const palette = maple ? maples : greens;
-    const leaves = add(maple ? round : pine, lambert(palette[Math.floor(rng.next() * palette.length)], true), x, 0, z, rng.range(0, 6.28));
-    leaves.scale.setScalar(s);
+    tint.set(palette[Math.floor(rng.next() * palette.length)]);
+    q.setFromAxisAngle(up, rng.range(0, 6.28));
+    m4.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(s, s, s));
+    trunks.setMatrixAt(nTrees++, m4);
+    const leaves = maple ? rounds : pines;
+    const k = maple ? nRounds++ : nPines++;
+    leaves.setMatrixAt(k, m4);
+    leaves.setColorAt(k, tint);
   }
+  trunks.count = nTrees;
+  pines.count = nPines;
+  rounds.count = nRounds;
+  for (const im of [trunks, pines, rounds]) im.frustumCulled = false;
+  scene.add(trunks, pines, rounds);
   // Sommets bleutés à l'horizon.
   const peak = new THREE.ConeGeometry(1, 1, 6).translate(0, 0.5, 0);
   const rock = lambert(0x8aa0b4, true);
@@ -135,7 +163,7 @@ export function createHomeScene(): HomeScene {
     m.scale.set(rng.range(60, 90), rng.range(45, 80), rng.range(60, 90));
   }
 
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1500);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 3200);
   let moose: MooseView | null = null;
   let key = '';
   let time = 0;
@@ -147,14 +175,20 @@ export function createHomeScene(): HomeScene {
       const k = `${look.coat}|${look.size}|${look.accessory}`;
       if (k === key) return;
       key = k;
-      if (moose) scene.remove(moose.root);
+      if (moose) {
+        scene.remove(moose.root);
+        disposeObject(moose.root);
+      }
       moose = createMooseView(look);
       // Profil trois quarts, tête vers la droite de l'écran.
       moose.root.rotation.y = -0.6;
       scene.add(moose.root);
     },
     update(dt, aspect, calm = false) {
-      if (!calm) time += dt;
+      if (!calm) {
+        time += dt;
+        if (clouds) clouds.rotation.y += dt * 0.004;
+      }
       if (camera.aspect !== aspect) {
         camera.aspect = aspect;
         camera.updateProjectionMatrix();
@@ -168,12 +202,7 @@ export function createHomeScene(): HomeScene {
       moose?.update(STILL_MOOSE, dt, 'idle');
     },
     dispose() {
-      scene.traverse((o) => {
-        const m = o as THREE.Mesh;
-        m.geometry?.dispose();
-        const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
-        for (const mat of mats) mat.dispose();
-      });
+      disposeObject(scene);
     },
   };
 }

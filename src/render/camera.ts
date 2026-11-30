@@ -16,7 +16,9 @@ export class ChaseCamera {
   calm = false;
 
   constructor(private cfg: Balance['camera']) {
-    this.camera = new THREE.PerspectiveCamera(cfg.fov, 9 / 16, 0.3, 900);
+    this.camera = new THREE.PerspectiveCamera(cfg.fov, 9 / 16, 0.3, 3200);
+    // Plan lointain au-delà du dôme du ciel (rayon 1 400 m, centré sur l'origine) : à 900 m, le ciel,
+    // les nuages et une partie des sommets étaient coupés.
   }
 
   setAspect(aspect: number): void {
@@ -62,21 +64,6 @@ export class ChaseCamera {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, 4 * dt);
       this.camera.updateProjectionMatrix();
     }
-  }
-
-  /** Vue vitrine pour les menus : la caméra tourne lentement devant l'orignal. */
-  showcase(x: number, y: number, heading: number, time: number, z = 0): void {
-    const a = heading + Math.PI * 0.22 + Math.sin(time * 0.25) * 0.45;
-    const dist = 8.5;
-    const wx = simToWorldX(x);
-    const wz = simToWorldZ(y);
-    this.camera.position.set(wx + simToWorldX(Math.cos(a)) * dist, 3.2 + z, wz + simToWorldZ(Math.sin(a)) * dist);
-    this.camera.lookAt(wx, 2.6 + z, wz);
-    if (this.camera.fov !== this.cfg.fov) {
-      this.camera.fov = this.cfg.fov;
-      this.camera.updateProjectionMatrix();
-    }
-    this.initialized = false;
   }
 
   reset(): void {

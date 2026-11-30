@@ -155,3 +155,18 @@ test('sur un petit téléphone, texte à 130 %, tout l’accueil tient sans déf
   expect(fit.tiles).toBeLessThanOrEqual(fit.h);
   expect(errors).toEqual([]);
 });
+
+test('hors ligne dès la fin de la première visite', async ({ page, context }) => {
+  const errors = await freshStart(page);
+  // Le service worker met tout le build en cache à l'installation.
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await page.waitForFunction(async () => (await caches.keys()).length > 0);
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator('.logo')).toHaveText('Panache');
+  await expect(page.locator('#btn-play')).toBeVisible();
+  // La scène 3D tourne : le moteur du jeu a bien été chargé depuis le cache.
+  await page.waitForFunction(() => 'panache' in window);
+  await context.setOffline(false);
+  expect(errors).toEqual([]);
+});

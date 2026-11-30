@@ -9,9 +9,10 @@ import { biefWaterSpan } from '../sim/bief';
 import { ChaseCamera } from './camera';
 import { simToWorldX, simToWorldZ } from './coords';
 import { createBarrageView, createBearView, createBeaverView, createShieldView, createWarningSprite } from './creatures';
-import { createMooseView, STILL_MOOSE, type MooseView } from './moose';
+import { createMooseView, STILL_MOOSE, type MooseAnim, type MooseView } from './moose';
 import { Particles, RainStreaks } from './particles';
 import type { Biome, Decor } from './biomes';
+import { disposeObject } from './dispose';
 import { createHomeScene, type HomeScene } from './home';
 import { buildWorld, type IdealLine } from './world';
 
@@ -48,6 +49,11 @@ const C = {
   lineHot: new THREE.Color(0xff2a3d),
   lineFar: new THREE.Color(0xffffff),
 };
+
+/** Objets de travail réutilisés à chaque image (aucune allocation dans la boucle de rendu). */
+const SCRATCH = new THREE.Vector3();
+const GHOST_ANIM: MooseAnim = { ...STILL_MOOSE, speed: 22 };
+const REPLAY_ANIM: MooseAnim = { ...STILL_MOOSE };
 
 /** Étiquette « nom · cote » toujours face à la caméra. */
 function nameTag(name: string, rating: number, coat: string): THREE.Sprite {
@@ -88,6 +94,7 @@ export class GameView {
   private debugLine!: THREE.Line;
   private world!: THREE.Group;
   private decor: Decor | null = null;
+  private clouds: THREE.Object3D | null = null;
   private ideal!: IdealLine;
   private idealOn = true;
   private dust = new Particles(120, 0.7, false, -0.5);
@@ -117,7 +124,6 @@ export class GameView {
   private photoChecked = false;
   /** Enclos de l'accueil, créé à la première ouverture d'un menu. */
   private home: HomeScene | null = null;
-  private showcaseTime = 0;
   private lastW = 0;
   private lastH = 0;
 
@@ -147,6 +153,7 @@ export class GameView {
     this.debugLine = w.debugLine;
     this.ideal = w.ideal;
     this.decor = w.decor;
+    this.clouds = w.clouds;
     this.ideal.mesh.visible = this.idealOn;
   }
 
@@ -163,18 +170,6 @@ export class GameView {
     }
   }
 
-  private disposeObject(o: THREE.Object3D): void {
-    o.traverse((x) => {
-      const mesh = x as THREE.Mesh;
-      mesh.geometry?.dispose();
-      const mats = mesh.material ? (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) : [];
-      for (const m of mats) {
-        (m as THREE.MeshBasicMaterial).map?.dispose();
-        m.dispose();
-      }
-    });
-  }
-
   /** Nouvelle course : participants recréés ; décor reconstruit seulement si le circuit change. */
   setRace(race: Race, trackChanged = true): void {
     this.hidePodium();
@@ -184,13 +179,13 @@ export class GameView {
     if (trackChanged) {
       const debugOn = this.debugLine.visible;
       this.scene.remove(this.world);
-      this.disposeObject(this.world);
+      disposeObject(this.world);
       this.buildTrackWorld(race);
       this.debugLine.visible = debugOn;
     }
     for (const mv of this.moose) {
       this.scene.remove(mv.root);
-      this.disposeObject(mv.root);
+      disposeObject(mv.root);
     }
     for (const tg of this.tags) {
       if (!tg) continue;
@@ -207,7 +202,7 @@ export class GameView {
   /** Ours, castors, barrages et boucliers du mode spécial. */
   private buildHazards(race: Race): void {
     this.scene.remove(this.hazardGroup);
-    this.disposeObject(this.hazardGroup);
+    disposeObject(this.hazardGroup);
     this.hazardGroup = new THREE.Group();
     this.scene.add(this.hazardGroup);
     this.bearViews = [];
@@ -367,7 +362,7 @@ export class GameView {
 
   hidePodium(): void {
     if (!this.podium) return;
-    this.disposeObject(this.podium.scene);
+    disposeObject(this.podium.scene);
     this.podium = null;
   }
 
@@ -375,7 +370,7 @@ export class GameView {
   setGhost(g: ((t: number) => Pose | null) | null): void {
     if (this.ghostView) {
       this.scene.remove(this.ghostView.root);
-      this.disposeObject(this.ghostView.root);
+      disposeObject(this.ghostView.root);
       this.ghostView = null;
     }
     this.ghost = g;
@@ -459,6 +454,7 @@ export class GameView {
   render(race: Race, prev: Pose[], alpha: number, dt: number): void {
     if (this.canvas.clientWidth !== this.lastW || this.canvas.clientHeight !== this.lastH) this.resize();
     this.adaptQuality(dt);
+    const reduce = document.documentElement.classList.contains('reduce-motion');
     if (this.replay) {
       this.renderReplay(race, dt);
       return;
@@ -478,10 +474,11 @@ export class GameView {
       this.home ??= createHomeScene();
       const r0 = race.racers[0];
       this.home.setMoose({ coat: r0.coat, size: r0.size, accessory: r0.accessory ?? '' });
-      this.home.update(dt, this.chase.camera.aspect, document.documentElement.classList.contains('reduce-motion'));
+      this.home.update(dt, this.chase.camera.aspect, reduce);
       this.draw(this.home.scene, this.home.camera);
       return;
     }
+    const camPos = this.chase.camera.position;
     for (let i = 0; i < race.racers.length; i++) {
       const m = race.racers[i].moose;
       const p = prev[i];
@@ -492,19 +489,15 @@ export class GameView {
       else if (dh < -Math.PI) dh += 2 * Math.PI;
       const heading = p.heading + dh * alpha;
       const view = this.moose[i];
-      // Vitrine de l'accueil : seul l'orignal du joueur est montré.
-      view.root.visible = i === 0 || !this.showcaseOn;
+      const wx = simToWorldX(x);
+      const wz = simToWorldZ(y);
+      const dist = Math.hypot(camPos.x - wx, camPos.z - wz);
       // Un orignal collé à la caméra (grille de départ, peloton) bouchait la vue : on le masque.
-      if (i > 0 && view.root.visible) {
-        const cp = this.chase.camera.position;
-        view.root.visible = Math.hypot(cp.x - simToWorldX(x), cp.z - simToWorldZ(y)) > 4.5;
-      }
+      view.root.visible = i === 0 || dist > 4.5;
       const tag = this.tags[i];
       if (tag) {
-        const cam = this.chase.camera.position;
-        const dist = Math.hypot(cam.x - simToWorldX(x), cam.z - simToWorldZ(y));
-        tag.visible = !this.showcaseOn && race.phase !== 'countdown' && dist > 12 && dist < 70;
-        tag.position.set(simToWorldX(x), race.track.samples[race.racers[i].proj.index].z + 4.6 * race.racers[i].size, simToWorldZ(y));
+        tag.visible = race.phase !== 'countdown' && dist > 12 && dist < 70;
+        tag.position.set(wx, race.track.samples[race.racers[i].proj.index].z + 4.6 * race.racers[i].size, wz);
         tag.material.opacity = Math.max(0, Math.min(1, (70 - dist) / 20));
       }
       // À la nage dans le bief : l'orignal est à moitié immergé.
@@ -515,20 +508,15 @@ export class GameView {
       const inWater =
         swimming && !!bief && !!this.biefSpan && race.racers[i].swim >= this.biefSpan[0] && race.racers[i].swim <= this.biefSpan[1];
       if (swimming && bief) groundZ = terrainHeight(race.track, x, y);
-      view.root.position.set(simToWorldX(x), groundZ + (inWater ? -1.3 : 0), simToWorldZ(y));
+      view.root.position.set(wx, groundZ + (inWater ? -1.3 : 0), wz);
       view.root.rotation.y = heading;
       let pose: 'race' | 'idle' | 'victory' | 'defeat' = 'race';
-      if (this.showcaseOn) pose = 'idle';
-      else if (race.racers[i].finished && race.racers.length > 1) {
+      if (race.racers[i].finished && race.racers.length > 1) {
         const rk = rankOf(race, i);
         pose = rk === 1 ? 'victory' : rk > race.racers.length / 2 ? 'defeat' : 'race';
       }
       view.update(m, dt, pose);
-      if (i === 0 && this.showcaseOn) {
-        if (!document.documentElement.classList.contains('reduce-motion')) this.showcaseTime += dt;
-        this.chase.showcase(x, y, heading, this.showcaseTime, groundZ);
-      } else if (i === 0) {
-        const reduce = document.documentElement.classList.contains('reduce-motion');
+      if (i === 0) {
         this.chase.calm = reduce;
         const shake = !reduce && (race.tick - race.racers[0].lastContactTick < 12 || m.stunTime > 0) ? 0.25 : 0;
         this.chase.update(x, y, heading, m.speed / race.balance.moose.topSpeed, dt, m.galloping || m.boostTime > 0, shake, groundZ);
@@ -537,17 +525,17 @@ export class GameView {
       }
     }
     if (this.ghostView && this.ghost) {
-      const pose = race.phase === 'countdown' || this.showcaseOn ? null : this.ghost(raceTime(race));
+      const pose = race.phase === 'countdown' ? null : this.ghost(raceTime(race));
       this.ghostView.root.visible = !!pose;
       if (pose) {
         this.ghostView.root.position.set(simToWorldX(pose.x), terrainHeight(race.track, pose.x, pose.y), simToWorldZ(pose.y));
         this.ghostView.root.rotation.y = pose.heading;
-        this.ghostView.update({ ...STILL_MOOSE, speed: 22 }, dt);
+        this.ghostView.update(GHOST_ANIM, dt);
       }
     }
-    if (this.idealOn && !this.showcaseOn) this.colorIdealLine(race);
+    if (this.idealOn) this.colorIdealLine(race);
     this.renderHazards(race, dt);
-    this.rain.lines.visible = this.raining && !this.showcaseOn;
+    this.rain.lines.visible = this.raining;
     if (this.rain.lines.visible) {
       // Pluie : traînées autour de la caméra, penchées par le vent du circuit (exagéré pour se voir).
       const cam = this.chase.camera.position;
@@ -557,8 +545,9 @@ export class GameView {
     this.dust.update(dt);
     this.sparks.update(dt);
     this.breath.update(dt);
-    const camPos = this.chase.camera.position;
     this.decor?.update(camPos.x, camPos.z);
+    // Les nuages dérivent lentement autour du circuit.
+    if (this.clouds) this.clouds.rotation.y += dt * 0.004;
     if (!this.photoChecked && race.racers[0].finished) {
       this.photoChecked = true;
       this.photo = this.photoFinish(race);
@@ -609,7 +598,7 @@ export class GameView {
     const g = out.getContext('2d');
     if (g) g.drawImage(this.canvas, (w - side) / 2, (h - side) / 2, side, side, 0, 0, px, px);
     scene.remove(mv.root);
-    this.disposeObject(mv.root);
+    disposeObject(mv.root);
     if (this.lastFrame) this.renderer.render(this.lastFrame.scene, this.lastFrame.camera);
     try {
       return out.toDataURL('image/png');
@@ -636,7 +625,7 @@ export class GameView {
       return;
     }
     const s0 = race.track.samples[0];
-    const cam = new THREE.PerspectiveCamera(38, this.chase.camera.aspect, 0.1, 900);
+    const cam = new THREE.PerspectiveCamera(38, this.chase.camera.aspect, 0.3, 3200);
     // Bord de la ligne, côté gauche, un peu en retrait vers l'arrivée des orignaux.
     const d = s0.hw + 7;
     cam.position.set(simToWorldX(s0.x + s0.nx * d + s0.tx * 4), s0.z + 2.2, simToWorldZ(s0.y + s0.ny * d + s0.ty * 4));
@@ -686,11 +675,13 @@ export class GameView {
       v.root.visible = true;
       v.root.position.set(simToWorldX(x), terrainHeight(race.track, x, y), simToWorldZ(y));
       v.root.rotation.y = A[o + 2] + dh * a;
-      v.update({ ...STILL_MOOSE, speed: A[o + 3], galloping: A[o + 4] > 0 }, dt * REPLAY_SPEED);
+      REPLAY_ANIM.speed = A[o + 3];
+      REPLAY_ANIM.galloping = A[o + 4] > 0;
+      v.update(REPLAY_ANIM, dt * REPLAY_SPEED);
     }
     // La caméra reste au bord de la ligne et suit le joueur.
     const me = this.moose[0].root.position;
-    rp.look.lerp(new THREE.Vector3(me.x, me.y + 1.8, me.z), Math.min(1, dt * 6));
+    rp.look.lerp(SCRATCH.set(me.x, me.y + 1.8, me.z), Math.min(1, dt * 6));
     rp.cam.aspect = this.chase.camera.aspect;
     rp.cam.updateProjectionMatrix();
     rp.cam.lookAt(rp.look);
@@ -725,7 +716,7 @@ export class GameView {
     // Bande de 16:9 prise au centre de l'image ; on veut ~5,5 m de haut dans cette bande.
     const bandFrac = Math.min(1, (aspect * 9) / 16);
     const fov = (2 * Math.atan(5.5 / bandFrac / 2 / D) * 180) / Math.PI;
-    const cam = new THREE.PerspectiveCamera(fov, aspect, 0.1, 400);
+    const cam = new THREE.PerspectiveCamera(fov, aspect, 0.3, 3200);
     const z = s0.z;
     cam.position.set(simToWorldX(s0.x + s0.nx * D), z + 1.7, simToWorldZ(s0.y + s0.ny * D));
     cam.lookAt(simToWorldX(s0.x), z + 1.7, simToWorldZ(s0.y));

@@ -736,11 +736,10 @@ body {
   gap: 10px;
   min-height: 72px;
   border: 0;
-  border-left: 10px solid var(--biome);
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--blanc);
   box-shadow: 0 5px 0 var(--gris-levre);
-  padding: 10px 14px;
+  padding: 8px 14px 8px 8px;
   text-align: left;
   color: var(--brun);
   font-family: var(--font-texte);
@@ -750,10 +749,41 @@ body {
   transform: translateY(5px);
   box-shadow: none;
 }
+/* Vignette du tracé, sur un fond à la couleur du biome. */
+.course-thumb {
+  flex: none;
+  width: 62px;
+  height: 62px;
+  border-radius: 13px;
+  background: #f4ede4;
+  background: color-mix(in srgb, var(--biome) 22%, #fff);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--biome) 45%, #fff);
+}
+.thumb-edge,
+.thumb-line {
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.thumb-edge {
+  stroke: #fff;
+  stroke-width: 11;
+}
+.thumb-line {
+  stroke: var(--biome);
+  stroke-width: 6;
+}
+.thumb-start {
+  fill: var(--rouge);
+  stroke: #fff;
+  stroke-width: 2.5;
+}
 .course-info {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
+  min-width: 0;
 }
 .course-info strong {
   font-family: var(--font-titre);
@@ -1829,4 +1859,82 @@ img.shot {
 }
 .screen-home.fit-3 .home-title {
   display: none;
+}
+
+/* ---------- Transitions d'écran et finitions ---------- */
+@keyframes screen-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+.screen-panel:not([hidden]) {
+  animation: screen-in 0.22s ease-out;
+}
+.overlay:not([hidden]) {
+  animation: fade-in 0.18s ease-out;
+}
+/* Fond des panneaux : léger dégradé chaud plutôt qu'un aplat. */
+.screen-panel {
+  background: linear-gradient(180deg, #fff3e4 0%, #fff8f0 160px, #fdf3e7 100%);
+}
+/* L'accueil arrive en cascade : fiche, défi, bouton, coffres, tuiles. */
+.screen-home:not([hidden]) .home-bottom > * {
+  animation: rise-in 0.32s ease-out backwards;
+}
+.screen-home:not([hidden]) .home-bottom > :nth-child(2) {
+  animation-delay: 0.04s;
+}
+.screen-home:not([hidden]) .home-bottom > :nth-child(3) {
+  animation-delay: 0.08s;
+}
+.screen-home:not([hidden]) .home-bottom > :nth-child(4) {
+  animation-delay: 0.12s;
+}
+.screen-home:not([hidden]) .home-bottom > :nth-child(5) {
+  animation-delay: 0.16s;
+}
+/* Les cartes de circuit entrent l'une après l'autre (les 8 premières seulement). */
+.course-card {
+  animation: rise-in 0.26s ease-out backwards;
+  animation-delay: calc(min(var(--i, 0), 8) * 28ms);
+}
+/* Boutons : retour tactile homogène, focus clavier visible. */
+.btn,
+.tile,
+.course-card,
+.moose-card,
+.daily-card,
+.btn-icon,
+.seg,
+.step {
+  transition:
+    transform 0.06s,
+    box-shadow 0.06s,
+    filter 0.12s;
+}
+:is(.btn, .tile, .course-card, .moose-card, .daily-card, .btn-icon, .seg, .step):focus-visible {
+  outline: 3px solid #2c7bb6;
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  :is(.btn, .tile, .course-card:not(.course-locked, .locked), .moose-card, .daily-card, .btn-icon):hover {
+    filter: brightness(1.04);
+  }
+}
+/* Classement des résultats : lignes qui tombent une à une. */
+.standings li {
+  animation: rise-in 0.3s ease-out backwards;
+  animation-delay: calc(var(--i, 0) * 45ms + 0.1s);
 }

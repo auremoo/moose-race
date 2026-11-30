@@ -10,6 +10,25 @@ import { chestSvg } from './chests';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const tk = (k: string) => t(k as TextKey);
 
+/**
+ * Écritures dans le DOM évitées quand la valeur n'a pas changé : le HUD est rafraîchi 60 fois par seconde
+ * et la plupart de ses textes (tour, rang, allure, record) ne bougent qu'une fois de temps en temps.
+ */
+const lastText = new WeakMap<Element, string>();
+function setText(el: Element, value: string): void {
+  if (lastText.get(el) === value) return;
+  lastText.set(el, value);
+  el.textContent = value;
+}
+const lastStyle = new WeakMap<Element, Map<string, string>>();
+function setStyle(el: HTMLElement | SVGElement, prop: string, value: string): void {
+  let m = lastStyle.get(el);
+  if (!m) lastStyle.set(el, (m = new Map()));
+  if (m.get(prop) === value) return;
+  m.set(prop, value);
+  el.style.setProperty(prop, value);
+}
+
 export function formatTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec - m * 60;
@@ -93,6 +112,13 @@ export class Hud {
   private biefShown = false;
   private weatherRace: Race | null = null;
   private needleKmh = 0;
+  private windEl = $('hud-wind');
+  private windArrow = document.getElementById('wind-arrow') as unknown as SVGPathElement;
+  private castorBtn = $('btn-castor');
+  private castorLabel = $('castor-label');
+  private castorIcon = $('castor-icon');
+  private lastItem: string | null | undefined = undefined;
+  private mapPos: string[] = [];
 
   constructor(
     private zone: HTMLElement,
@@ -257,12 +283,19 @@ export class Hud {
         .reverse();
       this.mapDots.forEach((c) => g.appendChild(c));
       this.mapDots.reverse();
+      this.mapPos = [];
     }
     const { x0, y0, k } = this.mapScale;
-    race.racers.forEach((x, i) => {
-      this.mapDots[i].setAttribute('cx', (x0 + x.moose.x * k).toFixed(1));
-      this.mapDots[i].setAttribute('cy', (y0 - x.moose.y * k).toFixed(1));
-    });
+    for (let i = 0; i < race.racers.length; i++) {
+      const m = race.racers[i].moose;
+      const cx = (x0 + m.x * k).toFixed(1);
+      const cy = (y0 - m.y * k).toFixed(1);
+      const key = `${cx},${cy}`;
+      if (this.mapPos[i] === key) continue;
+      this.mapPos[i] = key;
+      this.mapDots[i].setAttribute('cx', cx);
+      this.mapDots[i].setAttribute('cy', cy);
+    }
   }
 
   private showEvent(text: string, cls: string): void {
@@ -300,6 +333,7 @@ export class Hud {
           (li.querySelector('.nm') as HTMLElement).textContent = st.name;
           (li.querySelector('.rt') as HTMLElement).textContent = String(st.rating);
           (li.querySelector('.tm') as HTMLElement).textContent = formatTime(st.time);
+          li.style.setProperty('--i', String(i));
           list.appendChild(li);
         });
       }
@@ -373,8 +407,8 @@ export class Hud {
   update(race: Race, steer: SteerTouchVisual, bestLap: number | undefined, debugText: string | null): void {
     const r = race.racers[0];
     const N = race.racers.length;
-    this.rankEl.style.display = N > 1 ? '' : 'none';
-    if (N > 1) this.rankEl.textContent = `${ordinal(rankOf(race, 0))}/${N}`;
+    setStyle(this.rankEl, 'display', N > 1 ? '' : 'none');
+    if (N > 1) setText(this.rankEl, `${ordinal(rankOf(race, 0))}/${N}`);
     // Barre de progression : un point par orignal, le joueur en rouge.
     if (this.dots.length !== N) {
       this.progress.replaceChildren();
@@ -387,35 +421,38 @@ export class Hud {
       });
     }
     const total = race.laps * race.track.length;
-    race.racers.forEach((x, i) => {
-      const f = Math.max(0, Math.min(1, x.distance / total));
-      this.dots[i].style.left = `${(f * 100).toFixed(2)}%`;
-    });
+    for (let i = 0; i < N; i++) {
+      const f = Math.max(0, Math.min(1, race.racers[i].distance / total));
+      setStyle(this.dots[i], 'left', `${(f * 100).toFixed(1)}%`);
+    }
     this.updateMinimap(race);
     // Vent de travers : flèche orientée par rapport à l'orignal (haut = devant), taille selon la rafale.
-    const windEl = $('hud-wind');
-    windEl.hidden = !race.track.def.wind;
+    const windEl = this.windEl;
+    if (windEl.hidden !== !race.track.def.wind) windEl.hidden = !race.track.def.wind;
     if (race.track.def.wind) {
       const w = windAt(race);
       const ang = Math.atan2(w.y, w.x) - r.moose.heading;
       const deg = (-ang * 180) / Math.PI + 90;
-      const arrow = document.getElementById('wind-arrow')!;
-      arrow.setAttribute('transform', `rotate(${deg.toFixed(0)} 12 12) scale(${(0.6 + 0.5 * w.gust).toFixed(2)})`);
-      arrow.style.transformOrigin = '12px 12px';
+      const tf = `rotate(${deg.toFixed(0)} 12 12) scale(${(0.6 + 0.5 * w.gust).toFixed(2)})`;
+      if (lastText.get(this.windArrow) !== tf) {
+        lastText.set(this.windArrow, tf);
+        this.windArrow.setAttribute('transform', tf);
+      }
+      setStyle(this.windArrow, 'transform-origin', '12px 12px');
       windEl.classList.toggle('gust', w.gust > 0.7);
     }
     const lapNow = Math.min(race.laps, r.lapsDone + 1);
-    this.lap.textContent = `${t('lap')} ${lapNow}/${race.laps}`;
-    this.time.textContent = formatTime(r.finished ? r.finishTime : raceTime(race));
-    this.best.textContent = bestLap ? `${t('best')} ${formatTime(bestLap)}` : '';
+    setText(this.lap, `${t('lap')} ${lapNow}/${race.laps}`);
+    setText(this.time, formatTime(r.finished ? r.finishTime : raceTime(race)));
+    setText(this.best, bestLap ? `${t('best')} ${formatTime(bestLap)}` : '');
 
     // Compteur : vitesse ramenée à celle d'un vrai orignal (pointe en course = realTopKmh).
     const hudCfg = race.balance.hud;
     const kmh = (r.moose.speed * hudCfg.realTopKmh) / race.balance.moose.topSpeed;
     this.needleKmh += (kmh - this.needleKmh) * 0.35;
-    this.speed.textContent = String(Math.round(kmh));
+    setText(this.speed, String(Math.round(kmh)));
     const frac = Math.max(0, Math.min(1, this.needleKmh / hudCfg.gaugeMaxKmh));
-    this.needle.style.transform = `rotate(${(frac * 180 - 90).toFixed(1)}deg)`;
+    setStyle(this.needle, 'transform', `rotate(${(frac * 180 - 90).toFixed(1)}deg)`);
     const gaitKey = (hudCfg.gaits.find((g) => kmh < g[0]) ?? hudCfg.gaits[hudCfg.gaits.length - 1])[1];
     if (gaitKey !== this.lastGait) {
       this.lastGait = gaitKey;
@@ -469,20 +506,23 @@ export class Hud {
     } else if (this.slideTimer > cfg.slideMessageDelay) msg = t(r.moose.skidding ? 'skidding' : 'sliding');
     else if (r.onVerge) msg = t('offTrack');
     if (msg) {
-      this.flash.textContent = msg;
+      setText(this.flash, msg);
       this.flash.classList.toggle('good', cls === 'good');
       this.flash.classList.toggle('gold', cls === 'gold');
     }
     this.flash.classList.toggle('on', !!msg && (race.phase === 'running' || this.eventTimer > 0));
 
     // Mode spécial : bouton Castor, aide détenue, alerte ours.
-    const castorBtn = $('btn-castor');
-    castorBtn.hidden = !race.hazards;
+    const castorBtn = this.castorBtn;
+    if (castorBtn.hidden !== !race.hazards) castorBtn.hidden = !race.hazards;
     if (race.hazards) {
       const item = r.item;
-      castorBtn.classList.toggle('empty', !item);
-      $('castor-label').textContent = item ? tk(`item_${item}`) : t('castorBtn');
-      $('castor-icon').className = `castor-icon ${item ?? ''}`;
+      setText(this.castorLabel, item ? tk(`item_${item}`) : t('castorBtn'));
+      if (item !== this.lastItem) {
+        this.lastItem = item;
+        castorBtn.classList.toggle('empty', !item);
+        this.castorIcon.className = `castor-icon ${item ?? ''}`;
+      }
       if (r.biefOpen > 0 && !this.biefShown) {
         this.showEvent(t('biefOpen'), 'gold');
         this.biefShown = true;
@@ -498,21 +538,21 @@ export class Hud {
         return (b.warning || (b.active && b.kind !== 'garde')) && di * race.track.spacing < 120;
       });
       if (near && this.eventTimer <= 0 && race.phase === 'running') {
-        this.flash.textContent = t('bearAlert');
+        setText(this.flash, t('bearAlert'));
         this.flash.classList.add('on');
         this.flash.classList.remove('good', 'gold');
       }
     }
 
     // Bouton Galop : anneau d'endurance.
-    this.gallopBtn.style.setProperty('--endurance', r.moose.endurance.toFixed(3));
+    setStyle(this.gallopBtn, '--endurance', r.moose.endurance.toFixed(2));
     this.gallopBtn.classList.toggle('on', r.moose.galloping);
     // Lignes de vitesse sur les bords : au-delà de 85 % de la vitesse de pointe, plus fortes au galop et
     // pendant l'élan. Lissées pour ne pas clignoter.
     const ratio = r.moose.speed / r.params.topSpeed;
     const fxTarget = Math.max(0, Math.min(1, (ratio - 0.85) / 0.3)) * (r.moose.galloping || r.moose.boostTime > 0 ? 1 : 0.45);
     this.speedFx += (fxTarget - this.speedFx) * 0.12;
-    this.speedLines.style.opacity = this.speedFx.toFixed(3);
+    setStyle(this.speedLines, 'opacity', this.speedFx.toFixed(2));
     this.gallopBtn.classList.toggle('tired', r.moose.exhausted);
 
     // L'aide s'efface 5 s après le départ, ou dès le premier coup de pouce.
@@ -528,14 +568,14 @@ export class Hud {
       }
       if (!this.zoneRect) this.zoneRect = this.zone.getBoundingClientRect();
       const zr = this.zoneRect;
-      this.knobBase.style.display = 'block';
-      this.knobBase.style.left = `${steer.originX - zr.left}px`;
-      this.knobBase.style.top = `${steer.originY - zr.top}px`;
-      this.knob.style.transform = `translateX(${-steer.steer * 50}px)`;
+      setStyle(this.knobBase, 'display', 'block');
+      setStyle(this.knobBase, 'left', `${steer.originX - zr.left}px`);
+      setStyle(this.knobBase, 'top', `${steer.originY - zr.top}px`);
+      setStyle(this.knob, 'transform', `translateX(${(-steer.steer * 50).toFixed(1)}px)`);
     } else {
-      this.knobBase.style.display = 'none';
+      setStyle(this.knobBase, 'display', 'none');
     }
 
-    if (debugText !== null) this.debugEl.textContent = debugText;
+    if (debugText !== null) setText(this.debugEl, debugText);
   }
 }

@@ -7,7 +7,7 @@ import { createRng } from '../sim/rng';
 import type { RacingLine } from '../sim/racingLine';
 import { terrainHeight, type SurfaceId, type Track } from '../sim/track';
 import { getFork, projectOnFork, type Fork } from '../sim/fork';
-import { decorate, paletteFor, skyDome, trackSigns, type Biome, type Decor } from './biomes';
+import { decorate, paletteFor, skyDecor, skyDome, sunDirection, trackSigns, type Biome, type Decor } from './biomes';
 import { simToWorldX, simToWorldZ } from './coords';
 
 const COLORS = {
@@ -45,6 +45,8 @@ export interface World {
   debugLine: THREE.Line;
   ideal: IdealLine;
   decor: Decor;
+  /** Nuages (à faire dériver), ou null par brouillard. */
+  clouds: THREE.Object3D | null;
 }
 
 /** Ruban entre deux décalages latéraux d1 < d2 le long de la piste, couleur par échantillon. */
@@ -172,11 +174,22 @@ export function buildWorld(
   const group = new THREE.Group();
   scene.add(group);
   group.add(skyDome(pal));
+  // Soleil, nuages et collines : centrés sur le circuit, graine fixe par circuit.
+  const sky = skyDecor(pal, createRng(77 + track.def.id.length * 131), {
+    weather,
+    dusk,
+    hills: biome === 'rocheuses' || snowy || biome === 'test' ? 'none' : biome === 'foret' ? 'high' : 'low',
+  });
+  {
+    const T = track.samples;
+    sky.position.set(simToWorldX(T.reduce((a, q) => a + q.x, 0) / T.length), 0, simToWorldZ(T.reduce((a, q) => a + q.y, 0) / T.length));
+  }
+  group.add(sky);
 
   const hemi = new THREE.HemisphereLight(pal.hemiSky, pal.hemiGround, 1.6);
   group.add(hemi);
   const sun = new THREE.DirectionalLight(pal.sun, pal.sunIntensity);
-  sun.position.set(-120, 200, 80);
+  sun.position.copy(sunDirection(dusk)).multiplyScalar(250);
   group.add(sun);
 
   const vc = (hex: number) => new THREE.Color(hex);
@@ -341,19 +354,42 @@ export function buildWorld(
   tex.center.set(0.5, 0.5);
   group.add(start);
 
-  // Arche de départ simple.
+  // Arche de départ : piliers rouges à pied blanc, bandeau en damier et fanions.
   const archMat = new THREE.MeshLambertMaterial({ color: COLORS.curbRed });
+  const whiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   const arch = new THREE.Group();
   arch.name = 'finish-arch';
-  const pillarGeo = new THREE.BoxGeometry(0.8, 10, 0.8);
+  const pillarGeo = new THREE.CylinderGeometry(0.42, 0.5, 10, 10);
+  const footGeo = new THREE.CylinderGeometry(0.62, 0.7, 1.4, 10);
+  const capGeo = new THREE.SphereGeometry(0.6, 10, 8);
+  const along = Math.atan2(s0.ty, s0.tx);
   for (const side of [-1, 1]) {
+    const px = simToWorldX(s0.x + s0.nx * (hw + 1.5) * side);
+    const pz = simToWorldZ(s0.y + s0.ny * (hw + 1.5) * side);
     const p = new THREE.Mesh(pillarGeo, archMat);
-    p.position.set(simToWorldX(s0.x + s0.nx * (hw + 1.5) * side), 5 + s0.z, simToWorldZ(s0.y + s0.ny * (hw + 1.5) * side));
-    arch.add(p);
+    p.position.set(px, 5 + s0.z, pz);
+    const foot = new THREE.Mesh(footGeo, whiteMat);
+    foot.position.set(px, 0.7 + s0.z, pz);
+    const cap = new THREE.Mesh(capGeo, new THREE.MeshLambertMaterial({ color: 0xf5b301 }));
+    cap.position.set(px, 10.4 + s0.z, pz);
+    arch.add(p, foot, cap);
   }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.9, hw * 2 + 4), archMat);
-  beam.position.set(simToWorldX(s0.x), 10 + s0.z, simToWorldZ(s0.y));
-  beam.rotation.y = Math.atan2(s0.ty, s0.tx);
+  const bannerCanvas = document.createElement('canvas');
+  bannerCanvas.width = 256;
+  bannerCanvas.height = 32;
+  const bg = bannerCanvas.getContext('2d')!;
+  for (let x = 0; x < 32; x++)
+    for (let y = 0; y < 4; y++) {
+      bg.fillStyle = (x + y) % 2 ? '#1d1d1d' : '#ffffff';
+      bg.fillRect(x * 8, y * 8, 8, 8);
+    }
+  const bannerTex = new THREE.CanvasTexture(bannerCanvas);
+  bannerTex.magFilter = THREE.NearestFilter;
+  bannerTex.colorSpace = THREE.SRGBColorSpace;
+  const bannerMat = new THREE.MeshLambertMaterial({ map: bannerTex });
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.8, hw * 2 + 3), [bannerMat, bannerMat, archMat, archMat, archMat, archMat]);
+  beam.position.set(simToWorldX(s0.x), 9.2 + s0.z, simToWorldZ(s0.y));
+  beam.rotation.y = along;
   arch.add(beam);
   group.add(arch);
 
@@ -456,5 +492,11 @@ export function buildWorld(
   disc.renderOrder = 1;
   group.add(disc, flags);
 
-  return { group, debugLine, decor, ideal: { mesh: idealMesh, colors: idealGeo.getAttribute('color') as THREE.BufferAttribute } };
+  return {
+    group,
+    debugLine,
+    decor,
+    clouds: sky.getObjectByName('clouds') ?? null,
+    ideal: { mesh: idealMesh, colors: idealGeo.getAttribute('color') as THREE.BufferAttribute },
+  };
 }

@@ -4,6 +4,7 @@
  * Formes simples et instanciées pour tenir 60 FPS sur téléphone ; remplaçables par des GLB.
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getFork, projectOnFork } from '../sim/fork';
 import type { RacingLine } from '../sim/racingLine';
 import type { Rng } from '../sim/rng';
@@ -117,6 +118,118 @@ export function skyDome(p: Palette): THREE.Mesh {
   return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
 }
 
+/** Position du soleil dans le ciel (direction de la lumière), bas sur l'horizon au crépuscule. */
+export function sunDirection(dusk: boolean): THREE.Vector3 {
+  return (dusk ? new THREE.Vector3(-0.82, 0.16, 0.55) : new THREE.Vector3(-0.5, 0.78, 0.36)).normalize();
+}
+
+/**
+ * Habillage du ciel : halo du soleil, nuages en volumes simples et collines estompées à l'horizon.
+ * Tout est hors brouillard (teintes déjà mêlées à la brume) et tient en quatre appels de dessin.
+ * Le groupe « clouds » peut être tourné lentement par l'appelant pour faire dériver les nuages.
+ */
+export function skyDecor(p: Palette, rng: Rng, opts: { weather: string; dusk: boolean; hills: 'low' | 'high' | 'none' }): THREE.Group {
+  const g = new THREE.Group();
+  const clear = opts.weather === 'clair';
+  if (clear && typeof document !== 'undefined') {
+    const tex = canvasTexture(128, 128, (c) => {
+      const grad = c.createRadialGradient(64, 64, 0, 64, 64, 64);
+      grad.addColorStop(0, 'rgba(255,255,255,1)');
+      grad.addColorStop(0.16, 'rgba(255,250,225,0.95)');
+      grad.addColorStop(0.3, 'rgba(255,236,170,0.35)');
+      grad.addColorStop(1, 'rgba(255,236,170,0)');
+      c.fillStyle = grad;
+      c.fillRect(0, 0, 128, 128);
+    });
+    const sun = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: tex,
+        color: p.sun,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    sun.position.copy(sunDirection(opts.dusk)).multiplyScalar(1250);
+    sun.scale.setScalar(opts.dusk ? 620 : 460);
+    g.add(sun);
+  }
+  if (opts.weather !== 'brouillard') {
+    // Nuage : quelques blocs aplatis fusionnés ; le dessous prend la teinte de l'horizon.
+    const puff = (x: number, y: number, z: number, r: number) => new THREE.IcosahedronGeometry(r, 1).scale(1.5, 0.55, 1).translate(x, y, z);
+    const blob = mergeGeometries(
+      [puff(0, 0, 0, 1), puff(1.25, -0.08, 0.2, 0.72), puff(-1.2, -0.1, -0.15, 0.66), puff(0.3, 0.22, -0.5, 0.6)],
+      false,
+    )!;
+    const top = new THREE.Color(clear ? 0xffffff : 0x9aa5ae);
+    if (opts.dusk) top.set(0xffd9c0);
+    const under = top.clone().lerp(new THREE.Color(p.skyBottom), 0.55);
+    const pos = blob.getAttribute('position');
+    const col = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++)
+      c.copy(under)
+        .lerp(top, Math.max(0, Math.min(1, pos.getY(i) / 0.5 + 0.5)))
+        .toArray(col, i * 3);
+    blob.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const count = clear ? 16 : 30;
+    const clouds = new THREE.InstancedMesh(
+      blob,
+      new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, transparent: true, opacity: clear ? 0.92 : 0.85, depthWrite: false }),
+      count,
+    );
+    clouds.name = 'clouds';
+    clouds.frustumCulled = false;
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + rng.range(-0.15, 0.15);
+      const d = rng.range(520, 1050);
+      const s = rng.range(38, 80) * (clear ? 1 : 1.5);
+      q.setFromAxisAngle(up, rng.range(0, 6.28));
+      m4.compose(
+        new THREE.Vector3(Math.cos(a) * d, rng.range(170, 330), Math.sin(a) * d),
+        q,
+        new THREE.Vector3(s, s * rng.range(0.8, 1.1), s),
+      );
+      clouds.setMatrixAt(i, m4);
+    }
+    g.add(clouds);
+  }
+  if (opts.hills !== 'none') {
+    // Collines à l'horizon, déjà fondues dans la brume (deux rangs : le plus lointain plus pâle).
+    const high = opts.hills === 'high';
+    const hill = new THREE.SphereGeometry(1, 9, 5, 0, Math.PI * 2, 0, Math.PI / 2);
+    const haze = new THREE.Color(p.fog);
+    for (const [k, mix] of [
+      [0, 0.62],
+      [1, 0.8],
+    ] as const) {
+      const n = 22;
+      const mesh = new THREE.InstancedMesh(
+        hill,
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(p.ground).multiplyScalar(0.8).lerp(haze, mix), fog: false }),
+        n,
+      );
+      mesh.frustumCulled = false;
+      const m4 = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      for (let i = 0; i < n; i++) {
+        const a = ((i + k * 0.5) / n) * Math.PI * 2 + rng.range(-0.08, 0.08);
+        const d = 760 + k * 230 + rng.range(-40, 40);
+        const w = rng.range(170, 300);
+        const h = rng.range(high ? 55 : 22, high ? 120 : 48) * (1 + k * 0.5);
+        m4.compose(new THREE.Vector3(Math.cos(a) * d, -2, Math.sin(a) * d), q, new THREE.Vector3(w, h, w));
+        mesh.setMatrixAt(i, m4);
+      }
+      g.add(mesh);
+    }
+  }
+  return g;
+}
+
 function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = w;
@@ -180,7 +293,10 @@ function signMaterial(kind: 'chevronL' | 'chevronR' | 'moose' | 'b100' | 'b50'):
       }
     }
   });
+  // Mis en cache pour tous les circuits : jamais libéré avec un décor (voir dispose.ts).
+  tex.userData.shared = true;
   signMats[kind] = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, transparent: kind === 'moose' });
+  signMats[kind].userData.shared = true;
   return signMats[kind];
 }
 

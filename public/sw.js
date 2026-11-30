@@ -3,8 +3,21 @@
 // Le nom du cache dépend du build (paramètre ?v= à l'enregistrement).
 const CACHE = `panache-${new URL(self.location.href).searchParams.get('v') || 'dev'}`;
 
+// Fichiers versionnés du build (scripts, styles, polices) : liste inscrite ici par vite.config.ts.
+const BUILD_FILES = /*__PRECACHE__*/ [];
+const SHELL = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './manifest-en.webmanifest',
+  './icons/favicon-32.png',
+  './icons/icon-192.png',
+  './icons/apple-touch-icon.png',
+];
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './manifest.webmanifest', './manifest-en.webmanifest'])));
+  // Tout le jeu est mis en cache à l'installation : jouable hors ligne dès la fin de la première visite.
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll([...SHELL, ...BUILD_FILES])));
   self.skipWaiting();
 });
 
