@@ -15,6 +15,9 @@ const SHELL = [
   './icons/apple-touch-icon.png',
 ];
 
+/** Délai au-delà duquel une navigation est servie depuis le cache. */
+const NAVIGATION_TIMEOUT_MS = 3000;
+
 self.addEventListener('install', (event) => {
   // Tout le jeu est mis en cache à l'installation : jouable hors ligne dès la fin de la première visite.
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll([...SHELL, ...BUILD_FILES])));
@@ -34,14 +37,20 @@ self.addEventListener('fetch', (event) => {
   const sameOrigin = url.origin === self.location.origin;
   if (!sameOrigin) return;
   if (req.mode === 'navigate') {
+    // Réseau d'abord, mais sans attendre indéfiniment : si le réseau n'a pas répondu en 3 s
+    // (hors ligne, ou connexion qui ne répond pas), la page en cache est servie.
+    const cached = () => caches.match(req).then((r) => r || caches.match('./index.html'));
+    const network = fetch(req).then((res) => {
+      const copy = res.clone();
+      caches.open(CACHE).then((c) => c.put(req, copy));
+      return res;
+    });
+    const timeout = new Promise((resolve) => setTimeout(resolve, NAVIGATION_TIMEOUT_MS));
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
-          return res;
-        })
-        .catch(() => caches.match(req).then((r) => r || caches.match('./index.html'))),
+      Promise.race([network.catch(() => undefined), timeout])
+        .then((res) => res || cached())
+        // Rien en cache (ne devrait pas arriver après l'installation) : on attend le réseau.
+        .then((res) => res || network),
     );
     return;
   }

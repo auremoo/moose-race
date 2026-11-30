@@ -170,15 +170,30 @@ test('sur un petit téléphone, texte à 130 %, tout l’accueil tient sans déf
 
 test('hors ligne dès la fin de la première visite', async ({ page, context }) => {
   const errors = await freshStart(page);
-  // Le service worker met tout le build en cache à l'installation.
-  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-  await page.waitForFunction(async () => (await caches.keys()).length > 0);
+  const failed: string[] = [];
+  page.on('requestfailed', (r) => failed.push(`${r.url()} ${r.failure()?.errorText ?? ''}`));
+  // Le service worker met tout le build en cache à l'installation. Chaque étape a son propre délai :
+  // en cas d'échec, on sait laquelle a traîné.
+  await test.step('service worker actif', () =>
+    page.waitForFunction(() => navigator.serviceWorker.ready.then((r) => !!r.active), undefined, { timeout: 30_000 }));
   await context.setOffline(true);
-  await page.reload();
+  await test.step('rechargement hors ligne', () => page.reload({ timeout: 30_000, waitUntil: 'domcontentloaded' }));
   await expect(page.locator('.logo')).toHaveText('Panache');
   await expect(page.locator('#btn-play')).toBeVisible();
-  // La scène 3D tourne : le moteur du jeu a bien été chargé depuis le cache.
-  await page.waitForFunction(() => 'panache' in window);
+  // Le moteur du jeu a bien été chargé depuis le cache et a démarré.
+  const started = await page
+    .waitForFunction(() => 'panache' in window, undefined, { timeout: 40_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!started) {
+    const state = await page.evaluate(async () => ({
+      controlled: !!navigator.serviceWorker.controller,
+      caches: await caches.keys(),
+      scripts: [...document.scripts].map((s) => s.src),
+    }));
+    throw new Error(`Le jeu n'a pas démarré hors ligne.\n${JSON.stringify({ state, failed, errors }, null, 2)}`);
+  }
   await context.setOffline(false);
-  expect(errors).toEqual([]);
+  // Hors ligne, seules les requêtes absentes du cache peuvent échouer : aucune ne doit bloquer le jeu.
+  expect(errors.filter((e) => !e.includes('ERR_INTERNET_DISCONNECTED'))).toEqual([]);
 });
