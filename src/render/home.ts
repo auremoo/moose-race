@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { createRng } from '../sim/rng';
 import { paletteFor, skyDecor, skyDome, sunDirection } from './biomes';
+import { bakeColors } from './bake';
 import { disposeObject } from './dispose';
 import { createMooseView, STILL_MOOSE, type MooseLook, type MooseView } from './moose';
 
@@ -106,6 +107,7 @@ export function createHomeScene(): HomeScene {
   const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.6, 0.8), lambert(0x8e8a85));
   chimney.position.set(2.2, 5.4, 0);
   cabin.add(box, roof, door, chimney);
+  bakeColors(cabin);
   cabin.position.set(-4, 0, -17);
   cabin.rotation.y = 0.35;
   scene.add(cabin);
@@ -162,6 +164,9 @@ export function createHomeScene(): HomeScene {
     const m = add(peak, rock, Math.cos(a) * 230, 0, Math.sin(a) * 230);
     m.scale.set(rng.range(60, 90), rng.range(45, 80), rng.range(60, 90));
   }
+
+  // Tout le décor fixe (sol, clôture, foin, abreuvoir, sommets) : deux maillages au lieu d'une centaine.
+  bakeColors(scene, new Set([water]));
 
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 3200);
   let moose: MooseView | null = null;

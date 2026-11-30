@@ -44,6 +44,7 @@ Style : `npm run lint` (ESLint) et `npm run format` (Prettier, `format:check` en
 
 | Dossier | Rôle |
 | --- | --- |
+| `src/app/` | Câblage de l'application, hors boucle de jeu : panneau des réglages, sons déduits de la course, tampon du ralenti, service worker. |
 | `src/sim/` | Physique, piste, course, pilote automatique. Aucun accès au DOM ni à Three.js. Pas fixe 60 Hz, déterministe. |
 | `src/input/` | Tactile et clavier → commandes abstraites. |
 | `src/render/` | Scène Three.js, caméra poursuite, orignal provisoire ; lit la simulation et interpole. |
@@ -231,6 +232,7 @@ circuit (`from`, `to`, `width`, `surface`, `bend`, `zones`), code dans `src/sim/
 
 ## Décors
 
+Ciel en dégradé avec halo du soleil, nuages qui dérivent et collines estompées à l'horizon (plaine et forêt).
 Trois biomes : **plaine** (champs de blé, silos et élévateurs à grain, peupliers ; ciel de crépuscule au
 Manitoba), **forêt** (pins et érables rouges, lacs et canots, cabane à sucre), **Rocheuses** (sommets enneigés à
 l'horizon, lacs turquoise, inukshuks ; neige sur les circuits enneigés). Sur chaque circuit : chevrons en entrée
@@ -240,6 +242,7 @@ baisse sous 45 FPS et remonte au-dessus de 58 FPS ; le décor s'allège sous 30 
 
 ## Orignal vivant et son
 
+- Silhouette : gros museau clair, oreilles, fanon, poitrail, canons clairs et sabots, ombre douce au sol.
 - Allures : trot (paires diagonales) puis galop rotatif ; foulée calée sur la vitesse (pas de sabots qui patinent),
   inclinaison en virage, bois qui oscillent avec retard ; états attente (respiration), étourdi (étoiles),
   victoire (il se cabre), défaite (tête basse) ; gros yeux visibles à l'accueil.
@@ -276,8 +279,9 @@ nœuds de pattes `leg_FL`, `leg_FR`, `leg_RL`, `leg_RR` (animés par le code), m
 
 - **Didacticiel** : première course guidée (Prairie tranquille, 1 tour, solo, Facile), mise en avant à la première visite,
   ignorable ; 20 pièces à l'arrivée, sans record, ni coffre, ni compte dans les objectifs. Étapes : courir, diriger, freiner selon la ligne idéale, corde, galop, puis un conseil sur la vitesse en virage et la pluie.
-- **PWA** : installable sur l'écran d'accueil (manifeste, icônes), jouable hors ligne après une première visite
-  (service worker : réseau d'abord pour la page, cache pour les fichiers versionnés).
+- **PWA** : installable sur l'écran d'accueil (manifeste, icônes), jouable hors ligne dès la fin de la première visite
+  (service worker : tout le build est mis en cache à l'installation, la liste des fichiers est inscrite dans `sw.js` par
+  `vite.config.ts` ; réseau d'abord pour la page, cache pour les fichiers versionnés).
 - Téléphone en paysage : invitation à repasser en portrait. Pause automatique et son coupé en arrière-plan.
 
 ## Auteur & licence

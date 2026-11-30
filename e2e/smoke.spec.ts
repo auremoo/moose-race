@@ -16,6 +16,10 @@ interface PanacheWindow {
 async function freshStart(page: Page, extra: Record<string, unknown> = {}) {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // Les erreurs écrites dans la console comptent aussi (Three.js y signale ses mauvais usages).
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
   await page.goto('/');
   await page.evaluate((e) => localStorage.setItem('panache.v1', JSON.stringify({ schema: 2, tutorialDone: true, ...e })), extra);
   await page.reload();
@@ -103,6 +107,10 @@ test('le mode Ours et castors démarre avec des ours', async ({ page }) => {
 test("un coffre prêt s'ouvre depuis l'accueil", async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // Les erreurs écrites dans la console comptent aussi (Three.js y signale ses mauvais usages).
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
   await page.goto('/');
   await page.evaluate(() =>
     localStorage.setItem('panache.v1', JSON.stringify({ schema: 4, tutorialDone: true, chestSeq: 1, chests: [{ id: 1, type: 'erable' }] })),
@@ -119,6 +127,10 @@ test("un coffre prêt s'ouvre depuis l'accueil", async ({ page }) => {
 test('le didacticiel (1 tour) rapporte 20 pièces, sans record ni course comptée', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // Les erreurs écrites dans la console comptent aussi (Three.js y signale ses mauvais usages).
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
   await page.goto('/');
   await page.evaluate(() => localStorage.setItem('panache.v1', JSON.stringify({ schema: 6 })));
   await page.reload();

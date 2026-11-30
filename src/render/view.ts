@@ -839,7 +839,9 @@ export class GameView {
       }
     }
     const dustColor = swimming ? C.water : surface === 'neige' || surface === 'glace' ? C.snow : surface === 'boue' ? C.mud : C.dust;
-    const dustRate = swimming ? 45 : m.skidding ? 60 * Math.max(0.3, m.slip) : r.onVerge && m.speed > 5 ? 25 : 0;
+    // Au galop sur terrain sec, les sabots soulèvent un filet de poussière.
+    const gallopDust = m.galloping && race.weather !== 'pluie' ? 9 : 0;
+    const dustRate = swimming ? 45 : m.skidding ? 60 * Math.max(0.3, m.slip) : r.onVerge && m.speed > 5 ? 25 : gallopDust;
     for (let k = this.dust.due(dustRate, dt); k > 0; k--) {
       const [px, py, pz] = at(-1.5 + rnd(0.6), rnd(1.6), 0.3);
       this.dust.emit(px, py, pz, rnd(2), 1 + Math.random() * 1.5, rnd(2), 0.7, dustColor);

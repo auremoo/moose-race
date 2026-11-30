@@ -805,6 +805,18 @@ body {
   font-size: 13px;
   opacity: 0.75;
 }
+.course-info strong,
+.course-info > small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.course-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
 .course-best,
 .course-lock {
   display: flex;

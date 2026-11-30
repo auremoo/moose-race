@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { MooseState } from '../sim/moose';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { accessoryById } from '../data';
+import { bakeColors, coloredGeometry } from './bake';
 import { legNodes, modelInstance } from './models';
 
 /** Matériau d'accessoire : uni, rayé, à carreaux (bûcheron) ou fléché. */
@@ -94,15 +95,14 @@ const HOOF = new THREE.Color(0x2a1a12);
 /** Distances (m) de passage à l'orignal simplifié puis à la silhouette. */
 export const MOOSE_LOD = [40, 120] as const;
 
-/** Pièce colorée pour un modèle simplifié (fusionné en un seul appel de dessin). */
+/** Pièce colorée pour un modèle fusionné (un seul appel de dessin) : tournée autour de z puis placée. */
+const PART_M = new THREE.Matrix4();
+const PART_Q = new THREE.Quaternion();
+const PART_Z = new THREE.Vector3(0, 0, 1);
+const PART_ONE = new THREE.Vector3(1, 1, 1);
 function part(g: THREE.BufferGeometry, color: THREE.Color, x: number, y: number, z: number, rz = 0): THREE.BufferGeometry {
-  const geo = (g.index ? g.toNonIndexed() : g).rotateZ(rz).translate(x, y, z);
-  const n = geo.attributes.position.count;
-  const c = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) color.toArray(c, i * 3);
-  geo.setAttribute('color', new THREE.BufferAttribute(c, 3));
-  geo.deleteAttribute('uv');
-  return geo;
+  PART_M.compose(new THREE.Vector3(x, y, z), PART_Q.setFromAxisAngle(PART_Z, rz), PART_ONE);
+  return coloredGeometry(g, color, PART_M);
 }
 
 /**
@@ -190,7 +190,7 @@ function shadowMaterial(): THREE.MeshBasicMaterial {
 
 /** Patte d'une seule pièce (un appel de dessin) : cuisse sombre, canon clair, sabot. Pivot en haut. */
 function legGeometry(upper: THREE.Color, sock: THREE.Color): THREE.BufferGeometry {
-  const g = mergeGeometries(
+  return mergeGeometries(
     [
       part(new THREE.CylinderGeometry(0.17, 0.12, 0.78, 7), upper, 0, -0.39, 0),
       part(new THREE.CylinderGeometry(0.11, 0.085, 0.56, 7), sock, 0, -1.05, 0),
@@ -198,8 +198,6 @@ function legGeometry(upper: THREE.Color, sock: THREE.Color): THREE.BufferGeometr
     ],
     false,
   )!;
-  g.computeVertexNormals();
-  return g;
 }
 
 export function createMooseView(look: MooseLook = {}): MooseView {
@@ -218,16 +216,16 @@ export function createMooseView(look: MooseLook = {}): MooseView {
   const antler = new THREE.MeshLambertMaterial({ color: 0xe8d3a8 });
 
   // Corps : capsule horizontale, poitrail large, garrot haut, croupe plus fine.
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.75, 1.7, 4, 12), fur);
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.75, 1.7, 4, 10), fur);
   body.rotation.z = Math.PI / 2;
   body.position.y = 1.9;
   lean.add(body);
-  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.86, 12, 9), fur);
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.86, 10, 7), fur);
   chest.scale.set(1, 1.04, 0.94);
   chest.position.set(0.62, 1.98, 0);
-  const hump = new THREE.Mesh(new THREE.SphereGeometry(0.66, 12, 9), fur);
+  const hump = new THREE.Mesh(new THREE.SphereGeometry(0.66, 10, 7), fur);
   hump.position.set(0.55, 2.45, 0);
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.7, 10, 8), dark);
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.7, 8, 6), dark);
   belly.scale.set(1.5, 0.55, 0.8);
   belly.position.set(-0.1, 1.42, 0);
   lean.add(chest, hump, belly);
@@ -246,12 +244,13 @@ export function createMooseView(look: MooseLook = {}): MooseView {
   const skull = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.7, 4, 10), headMat);
   skull.geometry.rotateZ(Math.PI / 2 - 0.35);
   // Gros museau tombant, signature de l'orignal.
-  const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.31, 12, 9), muzzleMat);
+  const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.31, 10, 7), muzzleMat);
   muzzle.scale.set(1.2, 0.95, 1.02);
   muzzle.position.set(0.5, -0.2, 0);
   head.add(skull, muzzle);
-  const eyeWhite = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const pupil = new THREE.MeshBasicMaterial({ color: 0x1a1210 });
+  // Matériaux Lambert : les yeux sont fondus dans le maillage de la tête (bakeColors).
+  const eyeWhite = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const pupil = new THREE.MeshLambertMaterial({ color: 0x1a1210 });
   for (const side of [-1, 1]) {
     // Gros yeux expressifs (visibles à l'accueil et aux résultats).
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), eyeWhite);
@@ -278,7 +277,7 @@ export function createMooseView(look: MooseLook = {}): MooseView {
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.5, 6), antler);
     beam.rotation.x = side * 1.15;
     beam.position.set(0, 0.1, side * 0.3);
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 7), antler);
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 6), antler);
     palm.scale.set(0.36, 0.1, 0.72);
     palm.position.set(0, 0.24, side * 0.78);
     palm.rotation.x = side * 0.55;
@@ -323,6 +322,8 @@ export function createMooseView(look: MooseLook = {}): MooseView {
   const c1 = acc.colors[1] ?? '#FFFFFF';
   const main = accessoryMaterial(acc.pattern, acc.colors);
   const second = new THREE.MeshLambertMaterial({ color: c1 });
+  const headAcc: THREE.Mesh[] = [];
+  const bodyAcc: THREE.Mesh[] = [];
   if (acc.kind === 'tuque') {
     const hat = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.55, 10), main);
     hat.position.set(-0.02, 0.52, 0);
@@ -331,7 +332,7 @@ export function createMooseView(look: MooseLook = {}): MooseView {
     brim.position.set(-0.02, 0.27, 0);
     const pom = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), second);
     pom.position.set(-0.02, 0.82, 0);
-    head.add(hat, brim, pom);
+    headAcc.push(hat, brim, pom);
   } else if (acc.kind === 'foulard') {
     const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.13, 6, 14), main);
     scarf.rotation.y = Math.PI / 2;
@@ -340,25 +341,25 @@ export function createMooseView(look: MooseLook = {}): MooseView {
     const tail = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.25), main);
     tail.position.set(0.85, 2.55, 0.3);
     tail.rotation.z = 0.4;
-    lean.add(scarf, tail);
+    bodyAcc.push(scarf, tail);
   } else if (acc.kind === 'clochette') {
     const cowbell = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), new THREE.MeshLambertMaterial({ color: c0 }));
     cowbell.position.set(1.45, 2.0, 0);
     const strap = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.05, 6, 14), dark);
     strap.rotation.y = Math.PI / 2;
     strap.position.set(1.35, 2.35, 0);
-    lean.add(cowbell, strap);
+    bodyAcc.push(cowbell, strap);
   } else if (acc.kind === 'ceinture') {
     // Ceinture fléchée nouée sur le flanc, deux pans qui pendent.
     const belt = new THREE.Mesh(new THREE.TorusGeometry(0.8, 0.13, 6, 20), main);
     belt.rotation.y = Math.PI / 2;
     belt.position.set(0.15, 1.9, 0);
-    lean.add(belt);
+    bodyAcc.push(belt);
     for (const dz of [-0.12, 0.12]) {
       const end = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.6, 0.05), main);
       end.position.set(0.15 + dz, 1.45, 0.82);
       end.rotation.z = dz * 1.5;
-      lean.add(end);
+      bodyAcc.push(end);
     }
   }
 
@@ -387,8 +388,16 @@ export function createMooseView(look: MooseLook = {}): MooseView {
 
   // Parties fixes fusionnées par matériau ; tête, queue, pattes, panache et étoiles restent animés.
   mergeStatic(panache, new Set());
-  mergeStatic(head, new Set<THREE.Object3D>([panache, stars]));
-  mergeStatic(lean, new Set<THREE.Object3D>([head, tail, ...legs]));
+  // La tête et le corps deviennent chacun un seul maillage à couleurs de sommet (un appel de dessin).
+  bakeColors(head, new Set<THREE.Object3D>([panache, stars]));
+  bakeColors(lean, new Set<THREE.Object3D>([head, tail, ...legs]));
+  // Accessoire : ajouté ensuite, fusionné par matériau (il peut porter un motif).
+  const headBase = new Set(head.children);
+  for (const m of headAcc) head.add(m);
+  mergeStatic(head, headBase);
+  const bodyBase = new Set(lean.children);
+  for (const m of bodyAcc) lean.add(m);
+  mergeStatic(lean, bodyBase);
 
   // Modèle GLB fourni : il remplace les formes du code (les pattes sont animées si elles sont nommées).
   const glb = modelInstance('moose', look.coat);

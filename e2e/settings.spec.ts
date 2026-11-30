@@ -21,6 +21,10 @@ type Save = Record<string, unknown>;
 async function start(page: Page, extra: Save = {}) {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // Les erreurs écrites dans la console comptent aussi (Three.js y signale ses mauvais usages).
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
   await page.goto('/');
   await page.evaluate((e) => localStorage.setItem('panache.v1', JSON.stringify({ schema: 6, tutorialDone: true, ...e })), extra);
   await page.reload();

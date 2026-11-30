@@ -9,6 +9,7 @@ import { getFork, projectOnFork } from '../sim/fork';
 import type { RacingLine } from '../sim/racingLine';
 import type { Rng } from '../sim/rng';
 import { projectOnTrack, terrainHeight, type Track } from '../sim/track';
+import { bakeColors } from './bake';
 import { simToWorldX, simToWorldZ } from './coords';
 
 export type Biome = 'plaine' | 'foret' | 'rocheuses' | 'test';
@@ -548,6 +549,7 @@ export function decorate(group: THREE.Group, track: Track, biome: Biome, snowy: 
       const elev = new THREE.Mesh(new THREE.BoxGeometry(6, 24, 6), red);
       elev.position.set(-8, 12, 0);
       g.add(elev);
+      bakeColors(g);
       g.position.set(simToWorldX(p.x), p.z, simToWorldZ(p.y));
       g.rotation.y = rng.range(0, 6.28);
       group.add(g);
@@ -577,6 +579,7 @@ export function decorate(group: THREE.Group, track: Track, biome: Biome, snowy: 
       const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.8, 3, 0.8), new THREE.MeshLambertMaterial({ color: 0x8e8a85 }));
       chimney.position.set(2, 6, 0);
       g.add(box, top, chimney);
+      bakeColors(g);
       g.position.set(simToWorldX(p.x), p.z, simToWorldZ(p.y));
       g.rotation.y = rng.range(0, 6.28);
       group.add(g);
@@ -598,33 +601,37 @@ function inukshuk(mat: THREE.Material, x: number, y: number, z: number, rot: num
   block(0.7, 0.8, 0.5, 0, 2);
   block(2.6, 0.35, 0.5, 0, 2.55);
   block(0.55, 0.55, 0.5, 0, 3);
+  bakeColors(g);
   g.position.set(simToWorldX(x), z, simToWorldZ(y));
   g.rotation.y = rot;
   return g;
 }
 
-/** Panneaux de virage (chevrons côté extérieur), repères de freinage, panneaux « Attention orignaux ». */
+type SignKind = Parameters<typeof signMaterial>[0];
+
+/**
+ * Panneaux de virage (chevrons côté extérieur), repères de freinage, panneaux « Attention orignaux ».
+ * Instanciés : un appel de dessin par type de panneau et un pour tous les poteaux, au lieu de deux par panneau.
+ */
 export function trackSigns(group: THREE.Group, track: Track, line: RacingLine, rng: Rng): void {
   const S = track.samples;
   const n = S.length;
-  const board = new THREE.PlaneGeometry(1.6, 1.6);
-  const post = new THREE.CylinderGeometry(0.08, 0.08, 1.6, 6);
-  const postMat = new THREE.MeshLambertMaterial({ color: 0x8a8a8a });
-  const addSign = (kind: Parameters<typeof signMaterial>[0], i: number, side: number, height = 2.1) => {
+  const boards = new Map<SignKind, THREE.Matrix4[]>();
+  const posts: THREE.Matrix4[] = [];
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const one = new THREE.Vector3(1, 1, 1);
+  const addSign = (kind: SignKind, i: number, side: number, height = 2.1) => {
     const s = S[(i + n) % n];
     const d = side * (s.hw + 2);
-    const x = s.x + s.nx * d;
-    const y = s.y + s.ny * d;
-    const g = new THREE.Group();
-    const b = new THREE.Mesh(board, signMaterial(kind));
-    b.position.y = height;
-    const p = new THREE.Mesh(post, postMat);
-    p.position.y = 0.8;
-    g.add(b, p);
-    g.position.set(simToWorldX(x), s.z, simToWorldZ(y));
+    const wx = simToWorldX(s.x + s.nx * d);
+    const wz = simToWorldZ(s.y + s.ny * d);
     // Face aux orignaux qui arrivent : le panneau regarde vers l'arrière de la piste.
-    g.rotation.y = Math.atan2(s.ty, s.tx) - Math.PI / 2;
-    group.add(g);
+    q.setFromAxisAngle(up, Math.atan2(s.ty, s.tx) - Math.PI / 2);
+    const list = boards.get(kind) ?? [];
+    list.push(new THREE.Matrix4().compose(new THREE.Vector3(wx, s.z + height, wz), q, one));
+    boards.set(kind, list);
+    posts.push(new THREE.Matrix4().compose(new THREE.Vector3(wx, s.z + 0.8, wz), q, one));
   };
   for (const ap of line.apexes) {
     if (Math.abs(line.k[ap.index]) < 1 / 45) continue;
@@ -643,4 +650,14 @@ export function trackSigns(group: THREE.Group, track: Track, line: RacingLine, r
     if (Math.abs(S[i].k) > 1 / 120) continue;
     addSign('moose', i, rng.next() < 0.5 ? 1 : -1, 2.3);
   }
+  const fill = (geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[]) => {
+    if (!list.length) return;
+    const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((m, i) => mesh.setMatrixAt(i, m));
+    mesh.frustumCulled = false;
+    group.add(mesh);
+  };
+  const board = new THREE.PlaneGeometry(1.6, 1.6);
+  for (const [kind, list] of boards) fill(board, signMaterial(kind), list);
+  fill(new THREE.CylinderGeometry(0.08, 0.08, 1.6, 6), new THREE.MeshLambertMaterial({ color: 0x8a8a8a }), posts);
 }

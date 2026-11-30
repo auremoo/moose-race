@@ -244,8 +244,8 @@ export class Menus {
       card.innerHTML = `${def ? trackThumbSvg(def) : '<span class="course-thumb"></span>'}
         <span class="course-info">
           <strong></strong>
-          <span class="stars" aria-label="${c.stars}/5">${'★'.repeat(c.stars)}<span class="stars-off">${'★'.repeat(5 - c.stars)}</span></span>
-          <small>${province}${tk(`biome_${c.biome}`)} · ${nf.format(c.lengthKm)} km · ${laps}</small>
+          <span class="course-meta"><span class="stars" aria-label="${c.stars}/5">${'★'.repeat(c.stars)}<span class="stars-off">${'★'.repeat(5 - c.stars)}</span></span><small>${nf.format(c.lengthKm)} km · ${laps}</small></span>
+          <small>${province}${tk(`biome_${c.biome}`)}</small>
         </span>${right}`;
       card.querySelector('strong')!.textContent = c.name;
       if (open)

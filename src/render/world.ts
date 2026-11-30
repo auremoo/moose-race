@@ -8,6 +8,7 @@ import type { RacingLine } from '../sim/racingLine';
 import { terrainHeight, type SurfaceId, type Track } from '../sim/track';
 import { getFork, projectOnFork, type Fork } from '../sim/fork';
 import { decorate, paletteFor, skyDecor, skyDome, sunDirection, trackSigns, type Biome, type Decor } from './biomes';
+import { bakeColors } from './bake';
 import { simToWorldX, simToWorldZ } from './coords';
 
 const COLORS = {
@@ -357,6 +358,7 @@ export function buildWorld(
   // Arche de départ : piliers rouges à pied blanc, bandeau en damier et fanions.
   const archMat = new THREE.MeshLambertMaterial({ color: COLORS.curbRed });
   const whiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const goldMat = new THREE.MeshLambertMaterial({ color: 0xf5b301 });
   const arch = new THREE.Group();
   arch.name = 'finish-arch';
   const pillarGeo = new THREE.CylinderGeometry(0.42, 0.5, 10, 10);
@@ -370,7 +372,7 @@ export function buildWorld(
     p.position.set(px, 5 + s0.z, pz);
     const foot = new THREE.Mesh(footGeo, whiteMat);
     foot.position.set(px, 0.7 + s0.z, pz);
-    const cap = new THREE.Mesh(capGeo, new THREE.MeshLambertMaterial({ color: 0xf5b301 }));
+    const cap = new THREE.Mesh(capGeo, goldMat);
     cap.position.set(px, 10.4 + s0.z, pz);
     arch.add(p, foot, cap);
   }
@@ -387,7 +389,9 @@ export function buildWorld(
   bannerTex.magFilter = THREE.NearestFilter;
   bannerTex.colorSpace = THREE.SRGBColorSpace;
   const bannerMat = new THREE.MeshLambertMaterial({ map: bannerTex });
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.8, hw * 2 + 3), [bannerMat, bannerMat, archMat, archMat, archMat, archMat]);
+  // Piliers, pieds et boules : un seul maillage. Le bandeau, texturé, reste à part.
+  bakeColors(arch);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.8, hw * 2 + 3), bannerMat);
   beam.position.set(simToWorldX(s0.x), 9.2 + s0.z, simToWorldZ(s0.y));
   beam.rotation.y = along;
   arch.add(beam);
